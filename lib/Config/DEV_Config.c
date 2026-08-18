@@ -119,8 +119,8 @@ UBYTE DEV_Module_Init(void)
 	DEV_GPIO_Init();
 	
     spi_init(SPI_PORT, 4000 * 1000);
-    gpio_set_function(EPD_CLK_PIN, GPIO_OUT);
-    gpio_set_function(EPD_MOSI_PIN, GPIO_OUT);
+    gpio_set_function(EPD_CLK_PIN, GPIO_FUNC_SPI);
+    gpio_set_function(EPD_MOSI_PIN, GPIO_FUNC_SPI);
 	
     printf("DEV_Module_Init OK \r\n");
 	return 0;

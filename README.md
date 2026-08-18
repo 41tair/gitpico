@@ -1,9 +1,13 @@
-# Pico W + Waveshare 2.13" e‑Paper V4 (B/W) — Elf MVP
+# Pico W + Waveshare 2.13" e-Paper V4 (B/W) — Hello World
 
-This is a minimal Raspberry Pi Pico SDK C project that draws a simple "elf" and displays it on a Waveshare 2.13" e‑Paper HAT (V4, black/white).
+This minimal Raspberry Pi Pico SDK C project displays **Hello World** on a
+Waveshare 2.13" e-Paper HAT (V4, black/white) whenever the Pico boots. The text
+is centered in the panel's landscape orientation. After the refresh, the panel
+enters deep sleep and retains the image without further display updates.
 
-## Wiring (default pin map)
-These match the defaults in `lib/Config/DEV_Config.c`:
+## Wiring
+
+These pins match `lib/Config/DEV_Config.c`:
 
 - EPD_RST  -> GP12
 - EPD_DC   -> GP8
@@ -14,14 +18,24 @@ These match the defaults in `lib/Config/DEV_Config.c`:
 - VCC      -> 3V3
 - GND      -> GND
 
-## Build
-You need the Pico SDK installed and `PICO_SDK_PATH` set.
+## Build and flash
+
+Install the compiler and the
+[Raspberry Pi Pico C/C++ SDK](https://github.com/raspberrypi/pico-sdk). On
+Omarchy or another Arch-based system:
 
 ```bash
-mkdir build
-cd build
-cmake ..
-make -j
+sudo pacman -S --needed cmake arm-none-eabi-gcc arm-none-eabi-newlib
+git clone --recurse-submodules https://github.com/raspberrypi/pico-sdk.git "$HOME/pico-sdk"
 ```
 
-Flash the generated `pico_epaper_elf.uf2` to the Pico W.
+Then configure and build (replace the SDK path if yours is elsewhere):
+
+```bash
+cmake -S . -B build -DPICO_SDK_PATH="$HOME/pico-sdk"
+cmake --build build -j
+```
+
+Hold the Pico's **BOOTSEL** button while connecting it over USB, then copy
+`build/pico_epaper_hello.uf2` to the `RPI-RP2` drive. On this first boot and
+every later power-up, the display refreshes to show **Hello World**.

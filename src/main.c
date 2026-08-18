@@ -1,181 +1,129 @@
 #include "pico/stdlib.h"
+
 #include "DEV_Config.h"
 #include "EPD_2in13_V4.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
 #define EPD_WIDTH EPD_2in13_V4_WIDTH
 #define EPD_HEIGHT EPD_2in13_V4_HEIGHT
 #define WIDTH_BYTES ((EPD_WIDTH + 7) / 8)
+#define IMAGE_SIZE (WIDTH_BYTES * EPD_HEIGHT)
+#define DISPLAY_WIDTH EPD_HEIGHT
+#define DISPLAY_HEIGHT EPD_WIDTH
 
-static inline void set_pixel(uint8_t *buf, int x, int y, bool black) {
-    if (x < 0 || y < 0 || x >= EPD_WIDTH || y >= EPD_HEIGHT) {
+typedef struct {
+    char character;
+    uint8_t rows[7];
+} glyph_t;
+
+/* Five-bit-wide glyphs, stored one row at a time from top to bottom. */
+static const glyph_t font[] = {
+    {' ', {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
+    {'H', {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},
+    {'W', {0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0A}},
+    {'d', {0x01, 0x01, 0x0D, 0x13, 0x11, 0x13, 0x0D}},
+    {'e', {0x00, 0x00, 0x0E, 0x11, 0x1F, 0x10, 0x0E}},
+    {'l', {0x0C, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E}},
+    {'o', {0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E}},
+    {'r', {0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10}},
+};
+
+static void set_pixel(uint8_t *image, int x, int y, bool black)
+{
+    if (x < 0 || x >= EPD_WIDTH || y < 0 || y >= EPD_HEIGHT) {
         return;
     }
-    uint32_t index = (uint32_t)(x / 8) + (uint32_t)y * WIDTH_BYTES;
-    uint8_t mask = (uint8_t)(0x80u >> (x % 8));
+
+    const size_t index = (size_t)y * WIDTH_BYTES + (size_t)x / 8;
+    const uint8_t mask = (uint8_t)(0x80u >> (x % 8));
     if (black) {
-        buf[index] &= (uint8_t)~mask;
+        image[index] &= (uint8_t)~mask;
     } else {
-        buf[index] |= mask;
+        image[index] |= mask;
     }
 }
 
-static void draw_hline(uint8_t *buf, int x0, int x1, int y, bool black) {
-    if (y < 0 || y >= EPD_HEIGHT) {
+/* Rotate the panel's 122x250 native memory into its 250x122 physical layout. */
+static void set_display_pixel(uint8_t *image, int x, int y, bool black)
+{
+    if (x < 0 || x >= DISPLAY_WIDTH || y < 0 || y >= DISPLAY_HEIGHT) {
         return;
     }
-    if (x0 > x1) {
-        int tmp = x0;
-        x0 = x1;
-        x1 = tmp;
-    }
-    if (x1 < 0 || x0 >= EPD_WIDTH) {
-        return;
-    }
-    if (x0 < 0) {
-        x0 = 0;
-    }
-    if (x1 >= EPD_WIDTH) {
-        x1 = EPD_WIDTH - 1;
-    }
-    for (int x = x0; x <= x1; x++) {
-        set_pixel(buf, x, y, black);
-    }
+    set_pixel(image, EPD_WIDTH - 1 - y, x, black);
 }
 
-static void draw_filled_rect(uint8_t *buf, int x, int y, int w, int h, bool black) {
-    for (int yy = 0; yy < h; yy++) {
-        draw_hline(buf, x, x + w - 1, y + yy, black);
+static const uint8_t *find_glyph(char character)
+{
+    for (size_t i = 0; i < sizeof(font) / sizeof(font[0]); ++i) {
+        if (font[i].character == character) {
+            return font[i].rows;
+        }
     }
+    return font[0].rows;
 }
 
-static void draw_filled_circle(uint8_t *buf, int cx, int cy, int r, bool black) {
-    int r2 = r * r;
-    for (int y = -r; y <= r; y++) {
-        for (int x = -r; x <= r; x++) {
-            if (x * x + y * y <= r2) {
-                set_pixel(buf, cx + x, cy + y, black);
+static void draw_character(uint8_t *image, int x, int y, char character, int scale)
+{
+    const uint8_t *rows = find_glyph(character);
+
+    for (int row = 0; row < 7; ++row) {
+        for (int column = 0; column < 5; ++column) {
+            if ((rows[row] & (uint8_t)(1u << (4 - column))) == 0) {
+                continue;
+            }
+            for (int dy = 0; dy < scale; ++dy) {
+                for (int dx = 0; dx < scale; ++dx) {
+                    set_display_pixel(image,
+                                      x + column * scale + dx,
+                                      y + row * scale + dy,
+                                      true);
+                }
             }
         }
     }
 }
 
-static void draw_filled_triangle(uint8_t *buf,
-                                 int x0, int y0,
-                                 int x1, int y1,
-                                 int x2, int y2,
-                                 bool black) {
-    if (y0 > y1) {
-        int tx = x0, ty = y0;
-        x0 = x1; y0 = y1;
-        x1 = tx; y1 = ty;
-    }
-    if (y1 > y2) {
-        int tx = x1, ty = y1;
-        x1 = x2; y1 = y2;
-        x2 = tx; y2 = ty;
-    }
-    if (y0 > y1) {
-        int tx = x0, ty = y0;
-        x0 = x1; y0 = y1;
-        x1 = tx; y1 = ty;
-    }
+static void draw_centered_text(uint8_t *image, int y, const char *text, int scale)
+{
+    const int length = (int)strlen(text);
+    const int width = length == 0 ? 0 : (length * 6 - 1) * scale;
+    int x = (DISPLAY_WIDTH - width) / 2;
 
-    int total_height = y2 - y0;
-    if (total_height == 0) {
-        return;
-    }
-
-    for (int y = y0; y <= y2; y++) {
-        bool second_half = y > y1 || y1 == y0;
-        int segment_height = second_half ? (y2 - y1) : (y1 - y0);
-        if (segment_height == 0) {
-            continue;
-        }
-        float alpha = (float)(y - y0) / (float)total_height;
-        float beta = (float)(y - (second_half ? y1 : y0)) / (float)segment_height;
-
-        int ax = x0 + (int)((x2 - x0) * alpha);
-        int bx = second_half ? x1 + (int)((x2 - x1) * beta)
-                             : x0 + (int)((x1 - x0) * beta);
-
-        if (ax > bx) {
-            int tmp = ax;
-            ax = bx;
-            bx = tmp;
-        }
-        draw_hline(buf, ax, bx, y, black);
+    for (int i = 0; i < length; ++i) {
+        draw_character(image, x, y, text[i], scale);
+        x += 6 * scale;
     }
 }
 
-static void draw_elf(uint8_t *buf) {
-    memset(buf, 0xFF, WIDTH_BYTES * EPD_HEIGHT);
+static void draw_hello_world(uint8_t *image)
+{
+    const int scale = 3;
+    const int glyph_height = 7 * scale;
+    const int top = (DISPLAY_HEIGHT - glyph_height) / 2;
 
-    int cx = EPD_WIDTH / 2;
-
-    int hat_top = 15;
-    int hat_h = 55;
-    int hat_base = 80;
-    draw_filled_triangle(buf,
-                         cx, hat_top,
-                         cx - hat_base / 2, hat_top + hat_h,
-                         cx + hat_base / 2, hat_top + hat_h,
-                         true);
-
-    int brim_y = hat_top + hat_h - 4;
-    draw_filled_rect(buf, cx - hat_base / 2, brim_y, hat_base, 6, true);
-
-    int head_r = 22;
-    int head_cy = hat_top + hat_h + head_r - 4;
-    draw_filled_circle(buf, cx, head_cy, head_r, true);
-
-    int ear_len = 12;
-    int ear_h = 16;
-    draw_filled_triangle(buf,
-                         cx - head_r, head_cy - ear_h / 2,
-                         cx - head_r, head_cy + ear_h / 2,
-                         cx - head_r - ear_len, head_cy,
-                         true);
-    draw_filled_triangle(buf,
-                         cx + head_r, head_cy - ear_h / 2,
-                         cx + head_r, head_cy + ear_h / 2,
-                         cx + head_r + ear_len, head_cy,
-                         true);
-
-    draw_filled_circle(buf, cx - 7, head_cy - 6, 2, false);
-    draw_filled_circle(buf, cx + 7, head_cy - 6, 2, false);
-    draw_hline(buf, cx - 6, cx + 6, head_cy + 6, false);
-
-    int body_top = head_cy + head_r + 6;
-    int body_w = 60;
-    int body_h = 45;
-    draw_filled_rect(buf, cx - body_w / 2, body_top, body_w, body_h, true);
-
-    draw_filled_triangle(buf,
-                         cx, body_top + 6,
-                         cx - 10, body_top + 18,
-                         cx + 10, body_top + 18,
-                         false);
-
-    draw_hline(buf, cx - body_w / 2 + 4, cx + body_w / 2 - 4, body_top + 30, false);
+    memset(image, 0xFF, IMAGE_SIZE);
+    draw_centered_text(image, top, "Hello World", scale);
 }
 
-int main(void) {
+int main(void)
+{
+    static uint8_t image[IMAGE_SIZE];
+
     if (DEV_Module_Init() != 0) {
-        return -1;
+        return 1;
     }
 
+    draw_hello_world(image);
     EPD_2in13_V4_Init();
-    EPD_2in13_V4_Clear();
-
-    static uint8_t image[WIDTH_BYTES * EPD_HEIGHT];
-    draw_elf(image);
     EPD_2in13_V4_Display(image);
     EPD_2in13_V4_Sleep();
+    DEV_Module_Exit();
 
+    /* E-paper keeps the image without power, so no further refresh is needed. */
     while (true) {
         sleep_ms(1000);
     }
